@@ -1,0 +1,55 @@
+---
+# Weekly proof that the backup is restorable (homelab-docs ADR-007).
+# Runs on the Pi (needs the pendrive + Duplicati secrets). A failed
+# scheduled run notifies by email AND opens/updates an issue — a broken
+# backup must be impossible to miss.
+name: backup-verification
+
+on:
+  schedule:
+    - cron: "0 4 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  verify:
+    runs-on: [self-hosted, pi5]
+    steps:
+      - name: Sync ops scripts on the Pi
+        run: |
+          git -C /srv/homelab/repos/homelab-ops fetch --quiet origin
+          git -C /srv/homelab/repos/homelab-ops checkout --quiet --detach origin/main
+      - name: Verify backup (canary restore + freshness)
+        run: /srv/homelab/repos/homelab-ops/scripts/backup/verify-backup.sh
+      - name: Open/update alert issue on failure
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const title = "ALERT: backup verification FAILED";
+            const body = [
+              "The weekly backup verification failed — the platform may not be restorable.",
+              "",
+              `Run: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+              "",
+              "Investigate NOW: pendrive mounted? Duplicati job running? passphrase valid?",
+              "Runbook: homelab-docs RB-004 preconditions."
+            ].join("\n");
+            const issues = await github.rest.issues.listForRepo({
+              owner: context.repo.owner, repo: context.repo.repo,
+              state: "open", labels: "backup-alert"
+            });
+            if (issues.data.length > 0) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner, repo: context.repo.repo,
+                issue_number: issues.data[0].number, body
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner, repo: context.repo.repo,
+                title, body, labels: ["backup-alert"]
+              });
+            }

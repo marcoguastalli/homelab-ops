@@ -1,0 +1,22 @@
+---
+# Keep the Pi's clone of THIS repo current after every merge, so the
+# deploy/backup scripts the other workflows invoke are never stale.
+# (reusable-deploy also syncs defensively before each deploy.)
+name: sync
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: [self-hosted, pi5]
+    steps:
+      - name: Sync /srv/homelab/repos/homelab-ops to origin/main
+        run: |
+          git -C /srv/homelab/repos/homelab-ops fetch --quiet origin
+          git -C /srv/homelab/repos/homelab-ops checkout --quiet --detach origin/main
+          git -C /srv/homelab/repos/homelab-ops log -1 --oneline

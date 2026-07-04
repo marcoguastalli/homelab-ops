@@ -1,0 +1,56 @@
+---
+# Weekly outdated-image report (homelab-docs ADR-014: updates are manual,
+# reporting is automated). Maintains ONE issue, edited in place — the
+# work queue for the monthly maintenance window (RB-006).
+name: update-report
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: marcoguastalli/homelab-infrastructure
+          path: repos/homelab-infrastructure
+      - uses: actions/checkout@v4
+        with:
+          repository: marcoguastalli/homelab-services
+          path: repos/homelab-services
+      - name: Install skopeo
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq skopeo
+      - name: Generate report
+        run: |
+          set -euo pipefail
+          {
+            echo "Weekly image update report — generated $(date -u +%F)."
+            echo "Process: homelab-docs RB-006 (one PR per stack, services first)."
+            echo
+            ./scripts/maintenance/update-check.sh \
+              repos/homelab-infrastructure repos/homelab-services
+          } >report.md
+          cat report.md
+      - name: Create or update the report issue
+        run: |
+          set -euo pipefail
+          title="Available image updates"
+          number="$(gh issue list -R "$GITHUB_REPOSITORY" --state open \
+            --search "in:title \"${title}\"" --json number -q '.[0].number' || true)"
+          if [[ -n $number ]]; then
+            gh issue edit "$number" -R "$GITHUB_REPOSITORY" --body-file report.md
+            echo "updated issue #${number}"
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" --title "$title" \
+              --body-file report.md
+          fi

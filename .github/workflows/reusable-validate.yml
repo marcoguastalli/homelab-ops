@@ -1,0 +1,87 @@
+---
+# Reusable validation — called by every repo's ci.yml (workflow_call).
+# One implementation, many consumers (homelab-docs ADR-006).
+# Caller's required-status contexts look like "<caller-job> / <job-here>".
+name: reusable-validate
+
+on:
+  workflow_call:
+    inputs:
+      compose:
+        description: "Validate compose stacks (stack dirs with compose.yaml)"
+        type: boolean
+        default: false
+      shell:
+        description: "Run shellcheck + shfmt on *.sh files"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  yamllint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint all YAML
+        run: yamllint -s .
+
+  markdownlint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DavidAnson/markdownlint-cli2-action@v19
+        with:
+          globs: "**/*.md"
+
+  gitleaks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  compose:
+    if: inputs.compose
+    runs-on: ubuntu-latest
+    env:
+      # Render-time substitutions that deploy.sh provides on the Pi.
+      DATA_ROOT: /srv/homelab/data
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate every stack against its .env.example
+        run: |
+          set -euo pipefail
+          failed=0
+          for compose_file in $(git ls-files '*/compose.yaml'); do
+            dir="$(dirname "$compose_file")"
+            example="${dir}/.env.example"
+            if [[ ! -f $example ]]; then
+              echo "::error file=${compose_file}::missing ${example} (STD-002 rule 8)"
+              failed=1
+              continue
+            fi
+            echo "==> ${dir}"
+            if ! docker compose --project-directory "$dir" \
+              --env-file "$example" config -q; then
+              echo "::error file=${compose_file}::compose config failed"
+              failed=1
+            fi
+          done
+          exit "$failed"
+
+  shell:
+    if: inputs.shell
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install shfmt
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq shfmt
+      - name: shellcheck
+        run: git ls-files '*.sh' | xargs -r shellcheck -x
+      - name: shfmt (-i 2 -bn -ci)
+        run: git ls-files '*.sh' | xargs -r shfmt -d -i 2 -bn -ci

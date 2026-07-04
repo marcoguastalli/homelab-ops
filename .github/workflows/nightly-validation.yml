@@ -1,0 +1,99 @@
+---
+# Nightly platform validation (homelab-docs architecture/009):
+# 1. main of every repo still passes its own CI (catches drift/decay).
+# 2. Trivy scan of every pinned image; HIGH/CRITICAL findings open or
+#    update a security issue. Ingress/auth/VPN findings are handled
+#    immediately per ADR-014, everything else at the monthly window.
+name: nightly-validation
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  main-green:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Check latest ci conclusion on main of every repo
+        run: |
+          set -euo pipefail
+          failed=0
+          for repo in homelab-docs homelab-bootstrap homelab-infrastructure \
+            homelab-services homelab-ops; do
+            conclusion="$(gh run list -R "marcoguastalli/${repo}" \
+              --workflow ci --branch main --limit 1 \
+              --json conclusion -q '.[0].conclusion' 2>/dev/null || true)"
+            if [[ -z $conclusion ]]; then
+              echo "::warning::${repo}: no ci runs on main yet — skipping"
+            elif [[ $conclusion != "success" ]]; then
+              echo "::error::${repo}: main ci is '${conclusion}'"
+              failed=1
+            else
+              echo "${repo}: main is green"
+            fi
+          done
+          exit "$failed"
+
+  trivy:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: marcoguastalli/homelab-infrastructure
+          path: homelab-infrastructure
+      - uses: actions/checkout@v4
+        with:
+          repository: marcoguastalli/homelab-services
+          path: homelab-services
+      - name: Install trivy
+        run: |
+          curl -sfL \
+            https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh \
+            | sudo sh -s -- -b /usr/local/bin v0.58.1
+      - name: Scan every pinned image (HIGH/CRITICAL)
+        run: |
+          set -euo pipefail
+          refs="$(grep -rh -E '^\s+image:' \
+            homelab-infrastructure homelab-services --include=compose.yaml \
+            2>/dev/null | sed -E 's/.*image:\s*"?([^"]+)"?\s*$/\1/' | sort -u || true)"
+          if [[ -z $refs ]]; then
+            echo "no pinned images yet — nothing to scan"
+            exit 0
+          fi
+          : >findings.txt
+          while IFS= read -r ref; do
+            echo "==> ${ref}"
+            if ! trivy image --quiet --severity HIGH,CRITICAL \
+              --exit-code 1 --scanners vuln "$ref"; then
+              echo "- \`${ref}\`" >>findings.txt
+            fi
+          done <<<"$refs"
+          if [[ -s findings.txt ]]; then
+            {
+              echo "Nightly Trivy scan found HIGH/CRITICAL vulnerabilities in:"
+              echo
+              cat findings.txt
+              echo
+              echo "Run details: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+              echo "Policy: homelab-docs ADR-014 (ingress/auth/VPN → patch now)."
+            } >issue-body.md
+            title="Security: HIGH/CRITICAL image vulnerabilities"
+            number="$(gh issue list -R "$GITHUB_REPOSITORY" --state open \
+              --search "in:title \"${title}\"" --json number -q '.[0].number' || true)"
+            if [[ -n $number ]]; then
+              gh issue edit "$number" -R "$GITHUB_REPOSITORY" --body-file issue-body.md
+            else
+              gh issue create -R "$GITHUB_REPOSITORY" --title "$title" \
+                --body-file issue-body.md
+            fi
+            exit 1
+          fi
