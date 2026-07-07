@@ -4,8 +4,8 @@
 # The deploy gate: waits until every container of the stack is running
 # and (when a healthcheck is defined — STD-002 makes it mandatory)
 # healthy. If the stack exposes a Traefik router, also makes an HTTPS
-# request through Traefik and accepts any status < 500 (302/401 from
-# Authelia are success — the proxy chain works).
+# request through Traefik and accepts 2xx/3xx/401 only (302/401 from
+# Authelia are success; 404 means Traefik has no route = failure).
 
 set -Eeuo pipefail
 OPS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -72,7 +72,7 @@ main() {
   # -k: the platform cert is self-signed (homelab-docs ADR-011).
   code="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 15 \
     --resolve "${host}:443:127.0.0.1" "https://${host}/" || echo 000)"
-  if [[ $code =~ ^[1-4][0-9][0-9]$ ]]; then
+  if [[ $code =~ ^[23][0-9][0-9]$ || $code == 401 ]]; then
     log "HTTP gate OK: https://${host}/ -> ${code}"
   else
     die "HTTP gate FAILED: https://${host}/ -> ${code}"
