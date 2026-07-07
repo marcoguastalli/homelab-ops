@@ -31,6 +31,13 @@ check "net_monitoring exists" docker network inspect net_monitoring
 shopt -s nullglob
 for state_file in "${STATE_DIR}"/*.deployed; do
   stack="$(basename "$state_file" .deployed)"
+  # Script stacks (executable apply.sh, no compose.yaml — e.g. networks,
+  # tls) deploy no containers; requiring one is a phantom failure.
+  if [[ ! -f ${REPOS_DIR}/homelab-infrastructure/${stack}/compose.yaml &&
+    ! -f ${REPOS_DIR}/homelab-services/${stack}/compose.yaml ]]; then
+    log "SKIP: stack '${stack}' is a script stack (no containers)"
+    continue
+  fi
   check "stack '${stack}': all containers running" bash -c "
     ids=\$(docker ps -aq --filter label=com.docker.compose.project=${stack})
     [[ -n \$ids ]] || exit 1
