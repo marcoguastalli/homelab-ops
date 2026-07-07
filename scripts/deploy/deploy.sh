@@ -8,7 +8,10 @@
 # via the deploy lock. Designed to work without GitHub (local git state).
 #
 # A stack is either a compose stack (compose.yaml) or a script stack
-# (executable apply.sh, e.g. infrastructure/networks).
+# (executable apply.sh, e.g. infrastructure/networks). A compose stack
+# may additionally ship an executable prepare.sh: an idempotent
+# pre-deploy hook run before render/pull/up (host-side prep like
+# creating bind-mount dirs with the right ownership).
 
 set -Eeuo pipefail
 OPS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -75,6 +78,15 @@ main() {
   local secrets="${SECRETS_DIR}/${stack}.env"
   if [[ ! -f $secrets ]]; then
     die "missing ${secrets} — create it from ${stack}/.env.example (see RB-002)"
+  fi
+
+  # Optional pre-deploy hook: host-side prep the containers cannot do
+  # themselves — e.g. bind-mount dirs that must pre-exist with a specific
+  # uid (Docker creates missing ones root:root, and non-root images then
+  # crash-loop on "permission denied"). Must be idempotent.
+  if [[ -x ${stack_dir}/prepare.sh ]]; then
+    log "running prepare.sh"
+    "${stack_dir}/prepare.sh"
   fi
 
   compose "$stack_dir" "$secrets" config -q \
