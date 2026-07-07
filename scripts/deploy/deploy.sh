@@ -92,7 +92,13 @@ main() {
   compose "$stack_dir" "$secrets" config -q \
     || die "compose config failed with real secrets — check ${secrets}"
   compose "$stack_dir" "$secrets" pull --quiet
-  compose "$stack_dir" "$secrets" up -d --remove-orphans
+  # --force-recreate: git checkout replaces bind-mounted config files
+  # with new inodes; a running container keeps the old one, and plain
+  # `up` won't recreate while the compose spec is unchanged — config-only
+  # deploys would silently never converge (seen live: pihole kept the
+  # old 99-kirito.conf). A deploy only runs when the stack dir changed,
+  # so recreating is (almost) never gratuitous.
+  compose "$stack_dir" "$secrets" up -d --remove-orphans --force-recreate
 
   if ! "${OPS_DIR}/scripts/checks/health-check.sh" "$stack"; then
     die "health check failed for ${stack} — run rollback.sh ${repo} ${stack}"
